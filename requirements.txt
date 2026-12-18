@@ -1,0 +1,7 @@
+# DBA 慢查询诊疗台 —— 生产依赖（阶段4：已按本地实测版本锁定）
+# 安装：pip install -r requirements.txt
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+httpx==0.29.0
+（内容由AI生成，仅供参考）

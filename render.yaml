@@ -1,0 +1,37 @@
+# Render Blueprint —— 免费 Hobby 计划可直接部署的形态
+# 形态：单个 Python Web 服务，不挂持久盘；SQLite 落在实例内可写临时目录
+# 数据语义：免费实例文件系统是临时的，休眠唤醒或重新部署后 /tmp 被清空，
+#           启动钩子会自动建库并重灌种子数据（幂等），页面回到演示基线，不会启动失败
+# 需要数据跨重启保留时：plan 改为 starter 及以上，恢复文件末尾 disk 段，并把 DBA_DATA_ROOT 改为 /var/data
+services:
+  - type: web
+    name: dba-trainer
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: DBA_ENV
+        value: production
+      # 免费实例无持久盘：指向实例内可写临时路径（目录不存在时由 db.get_conn 自动创建）
+      - key: DBA_DATA_ROOT
+        value: /tmp/dba-data
+      # 大模型密钥不入库，部署后在控制台补填；留空自动降级为关键词匹配
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.siliconflow.cn/v1
+
+# 【付费可选】数据持久化：需 plan: starter 及以上，并将 DBA_DATA_ROOT 改为 /var/data
+#    disk:
+#      name: dba-data
+#      mountPath: /var/data
+#      sizeGB: 1

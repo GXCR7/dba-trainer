@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DBA 慢查询诊疗台 · 云集商城</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/atom-one-dark.min.css" />
+<link rel="stylesheet" href="/css/style.css" />
+<style>[v-cloak]{display:none !important}</style>
+</head>
+<body>
+
+<div id="cdn-fallback" class="cdn-fallback" style="display:none">
+  <h2>前端资源加载失败</h2>
+  <p>Vue3 / highlight.js 通过 CDN 引入，当前无法访问 jsdelivr。请检查网络后刷新页面。</p>
+  <p>后端接口仍可直接访问：<a href="/api/health">/api/health</a>、<a href="/api/orders">/api/orders</a>、<a href="/docs">/docs</a></p>
+</div>
+
+<div id="app" v-cloak>
+  <!-- ============================ 侧边栏 ============================ -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">DB</div>
+      <div class="brand-text">
+        <div class="brand-title">DBA 慢查询诊疗台</div>
+        <div class="brand-sub">云集商城 · 基础架构部</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <a class="nav-item" :class="{active: page==='home'}" href="#/">工单工作台</a>
+      <a class="nav-item" :class="{active: page==='report'}" href="#/report">学习报告</a>
+      <a class="nav-item" :class="{active: page==='advisor'}" href="#/advisor">AI 诊断顾问</a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="avatar">李</div>
+      <div class="footer-text">
+        <div class="user-name">新入职 DBA - 李某</div>
+        <div class="user-meta">2026Q1 · trainee</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============================ 主内容区 ============================ -->
+  <main class="main">
+
+    <div v-if="toast" class="toast">{{ toast }}</div>
+    <div v-if="error" class="alert alert-error">{{ error }}</div>
+
+    <!-- ---------------------- 工作台 ---------------------- -->
+    <section v-if="page==='home'">
+      <header class="page-head">
+        <div>
+          <h1>工单工作台</h1>
+          <p class="page-sub">slow_query_log 自动生成的慢查询工单，默认按影响用户数倒序，先处理影响面最大的。</p>
+        </div>
+        <button class="btn btn-ghost" @click="loadHome" :disabled="loading">刷新</button>
+      </header>
+
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-label">待诊断</div>
+          <div class="stat-value">{{ stats.pending || 0 }}</div>
+          <div class="stat-hint">共 {{ stats.total_orders || 0 }} 条工单</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">处理中</div>
+          <div class="stat-value">{{ stats.processing || 0 }}</div>
+          <div class="stat-hint">已提交方案未达标</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">已闭环</div>
+          <div class="stat-value">{{ stats.closed_by_pass || 0 }}</div>
+          <div class="stat-hint">评分 ≥85 通过评审</div>
+        </div>
+        <div class="stat-card stat-accent">
+          <div class="stat-label">平均得分</div>
+          <div class="stat-value">{{ stats.avg_score || 0 }}</div>
+          <div class="stat-hint">共 {{ stats.submission_count || 0 }} 次提交</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>工单队列</h2>
+          <div class="toolbar">
+            <label>排序
+              <select v-model="sortBy" @change="loadOrders">
+                <option value="affected_users">影响用户数</option>
+                <option value="cost_ms">执行耗时</option>
+                <option value="created_at">发生时间</option>
+                <option value="order_no">工单号</option>
+              </select>
+            </label>
+            <label>状态
+              <select v-model="statusFilter" @change="loadOrders">
+                <option value="">全部</option>
+                <option value="pending">待诊断</option>
+                <option value="processing">处理中</option>
+                <option value="closed">已闭环</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div v-if="loading" class="empty">加载中…</div>
+        <table v-else class="data-table clickable">
+          <thead>
+            <tr>
+              <th style="width:130px">工单号</th>
+              <th style="width:160px">标题</th>
+              <th>SQL 摘要</th>
+              <th style="width:110px" class="num">影响用户数</th>
+              <th style="width:100px" class="num">耗时 ms</th>
+              <th style="width:90px">状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="o in orders" :key="o.id" @click="go('#/order/' + o.id)">
+              <td class="mono">{{ o.order_no }}</td>
+              <td class="strong">{{ o.title }}</td>
+              <td class="mono sql-summary">{{ o.sql_summary }}</td>
+              <td class="num">{{ fmt(o.affected_users) }}</td>
+              <td class="num">{{ fmt(o.cost_ms) }}</td>
+              <td><span class="pill" :class="'pill-' + o.status">{{ o.status_label }}</span></td>
+            </tr>
+            <tr v-if="!orders.length">
+              <td colspan="6" class="empty">暂无工单</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ---------------------- 工单详情 ---------------------- -->
+    <section v-if="page==='order'">
+      <div class="crumb"><a href="#/">工单工作台</a><span>/</span><span>工单详情</span></div>
+
+      <div v-if="!detail" class="empty">加载中…</div>
+      <template v-else>
+        <header class="page-head">
+          <div>
+            <h1>
+              <span class="mono order-no">{{ detail.order.order_no }}</span>
+              {{ detail.order.title }}
+            </h1>
+            <p class="page-sub">
+              <span class="pill" :class="'pill-' + detail.order.status">{{ detail.order.status_label }}</span>
+              <span class="meta-item">影响用户 {{ fmt(detail.order.affected_users) }}</span>
+              <span class="meta-item">平均耗时 {{ fmt(detail.order.cost_ms) }} ms</span>
+              <span class="meta-item">{{ detail.order.db_version }}</span>
+              <span class="meta-item">创建于 {{ detail.order.created_at }}</span>
+            </p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head"><h2>业务背景</h2></div>
+          <p class="scene-desc">{{ detail.order.scene_desc }}</p>
+        </div>
+
+        <div v-if="detail.highlights.length" class="alert-group">
+          <div v-for="(h, i) in detail.highlights" :key="i" class="alert" :class="'alert-' + h.level">
+            {{ h.note }}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>慢 SQL</h2>
+            <div class="toolbar">
+              <button class="btn btn-ghost btn-sm" @click="copySql">复制 SQL</button>
+              <button class="btn btn-primary btn-sm" @click="go('#/workshop/' + detail.order.id)">进入决策工坊</button>
+            </div>
+          </div>
+          <pre class="code-block"><code class="hljs language-sql" v-html="sqlHtml"></code></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>执行计划 EXPLAIN</h2>
+            <div class="legend">
+              <span class="legend-item"><i class="dot dot-danger"></i>全表扫描</span>
+              <span class="legend-item"><i class="dot dot-warning"></i>额外排序 / 临时表</span>
+              <span class="legend-item"><i class="dot dot-caution"></i>扫描行数 &gt; 10 万</span>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table exec-table">
+              <thead>
+                <tr>
+                  <th>id</th>
+                  <th>select_type</th>
+                  <th>table</th>
+                  <th>type</th>
+                  <th>possible_keys</th>
+                  <th>key</th>
+                  <th class="num">rows</th>
+                  <th>Extra</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, i) in detail.explain" :key="i" :class="rowClass(r)">
+                  <td class="mono">{{ r.explain_id }}</td>
+                  <td class="mono">{{ r.select_type }}</td>
+                  <td class="mono strong">{{ r.table_name }}</td>
+                  <td class="mono">
+                    <span class="type-tag" :class="typeClass(r.type)">{{ r.type }}</span>
+                  </td>
+                  <td class="mono muted">{{ r.possible_keys || 'NULL' }}</td>
+                  <td class="mono">{{ r.key_used || 'NULL' }}</td>
+                  <td class="num mono">{{ fmt(r.rows_examined) }}</td>
+                  <td class="mono extra-cell">{{ r.extra || '' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="card-foot">
+            提示：<span class="mono">type=ALL</span> 表示全表扫描，是首要优化对象；
+            <span class="mono">Using filesort</span> 表示排序未走索引；
+            <span class="mono">Using temporary</span> 表示使用了临时表。
+          </p>
+        </div>
+
+        <div class="action-bar">
+          <button class="btn btn-ghost" @click="copySql">复制 SQL</button>
+          <button class="btn btn-primary" @click="go('#/workshop/' + detail.order.id)">进入决策工坊</button>
+        </div>
+      </template>
+    </section>
+
+    <!-- ---------------------- 决策工坊 ---------------------- -->
+    <section v-if="page==='workshop'">
+      <div class="crumb">
+        <a href="#/">工单工作台</a><span>/</span>
+        <a v-if="detail" :href="'#/order/' + detail.order.id">{{ detail.order.order_no }}</a>
+        <span v-if="detail">/</span><span>决策工坊</span>
+      </div>
+
+      <div v-if="!detail" class="empty">加载中…</div>
+      <template v-else>
+        <header class="page-head">
+          <div>
+            <h1>优化决策工坊</h1>
+            <p class="page-sub">
+              针对 <span class="mono">{{ detail.order.order_no }}</span> {{ detail.order.title }} ·
+              最多选择 {{ detail.max_interventions }} 项干预手段，提交后由规则引擎评分。
+            </p>
+          </div>
+        </header>
+
+        <div class="workshop-layout">
+          <!-- 左：手段卡片 -->
+          <div class="workshop-left">
+            <div
+              v-for="it in detail.interventions"
+              :key="it.code"
+              class="iv-card"
+              :class="{selected: isSelected(it.code), disabled: isLocked(it.code)}"
+            >
+              <div class="iv-head" @click="toggleCode(it.code)">
+                <div class="iv-title-row">
+                  <span class="iv-check">{{ isSelected(it.code) ? '✓' : '' }}</span>
+                  <span class="iv-title">{{ it.title }}</span>
+                  <span class="iv-cat">{{ categoryLabel(it.category) }}</span>
+                </div>
+                <p class="iv-desc">{{ it.description }}</p>
+              </div>
+
+              <!-- 参数表单：仅选中时展开 -->
+              <div v-if="isSelected(it.code)" class="iv-form" @click.stop>
+                <!-- 建索引 -->
+                <template v-if="it.code === 'add_index'">
+                  <div class="form-row">
+                    <label>目标表</label>
+                    <select v-model="indexTable" @change="resetColumns">
+                      <option v-for="t in detail.tables" :key="t.table_name" :value="t.table_name">
+                        {{ t.table_name }}（{{ fmt(t.row_count) }} 行）
+                      </option>
+                    </select>
+                  </div>
+                  <div class="form-row">
+                    <label>索引列（勾选顺序即最左前缀）</label>
+                    <div class="col-picker">
+                      <label v-for="c in currentTableColumns" :key="c" class="col-chip" :class="{on: indexColumns.includes(c)}">
+                        <input type="checkbox" :value="c" :checked="indexColumns.includes(c)" @change="toggleColumn(c)" />
+                        {{ c }}
+                      </label>
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <label>已选列顺序</label>
+                    <div v-if="!indexColumns.length" class="muted">尚未选择列</div>
+                    <ol v-else class="col-order">
+                      <li v-for="(c, idx) in indexColumns" :key="c">
+                        <span class="mono">{{ c }}</span>
+                        <span class="col-actions">
+                          <button class="mini" @click="moveColumn(idx, -1)" :disabled="idx===0">↑</button>
+                          <button class="mini" @click="moveColumn(idx, 1)" :disabled="idx===indexColumns.length-1">↓</button>
+                          <button class="mini" @click="toggleColumn(c)">×</button>
+                        </span>
+                      </li>
+                    </ol>
+                  </div>
+                  <div class="form-row">
+                    <label>索引类型</label>
+                    <select v-model="indexType">
+                      <option value="normal">普通索引</option>
+                      <option value="composite">联合索引</option>
+                      <option value="covering">覆盖索引（避免回表）</option>
+                    </select>
+                  </div>
+                </template>
+
+                <!-- 改写 SQL -->
+                <template v-if="it.code === 'rewrite_sql'">
+                  <div class="form-row">
+                    <label>改写后的 SQL</label>
+                    <textarea v-model="newSql" rows="7" class="sql-input" spellcheck="false"></textarea>
+                  </div>
+                </template>
+
+                <!-- 拆分查询 -->
+                <template v-if="it.code === 'split_query'">
+                  <div class="form-row">
+                    <label>拆分维度</label>
+                    <select v-model="splitDimension">
+                      <option value="time_range">按时间范围拆分</option>
+                      <option value="id_range">按 ID 区间拆分（游标）</option>
+                      <option value="two_step">先查主表再批量查明细</option>
+                    </select>
+                  </div>
+                </template>
+
+                <!-- 增加缓存 -->
+                <template v-if="it.code === 'add_cache'">
+                  <div class="form-row">
+                    <label>缓存键</label>
+                    <input type="text" v-model="cacheKey" placeholder="如 user_id + status" />
+                  </div>
+                  <div class="form-row">
+                    <label>TTL（秒）</label>
+                    <input type="number" v-model.number="cacheTtl" min="1" />
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右：组合区 + 结果 -->
+          <div class="workshop-right">
+            <div class="card sticky-card">
+              <div class="card-head"><h2>方案组合</h2><span class="counter">{{ selectedCodes.length }}/{{ detail.max_interventions }}</span></div>
+              <div v-if="!selectedCodes.length" class="empty small">尚未选择干预手段</div>
+              <ul v-else class="combo-list">
+                <li v-for="code in selectedCodes" :key="code">
+                  <span>{{ titleOf(code) }}</span>
+                  <span class="combo-param">{{ paramSummary(code) }}</span>
+                  <button class="mini" @click="toggleCode(code)">×</button>
+                </li>
+              </ul>
+              <button class="btn btn-primary btn-block" @click="submitPlan" :disabled="submitting || !selectedCodes.length">
+                {{ submitting ? '评分中…' : '提交评分' }}
+              </button>
+              <p class="hint-text">评分口径：基础分 100，命中问题项按权重扣分。</p>
+            </div>
+
+            <!-- 结果区 -->
+            <div v-if="result" class="card result-card">
+              <div class="card-head"><h2>评分结果</h2></div>
+              <div class="score-area">
+                <div class="score-ring" :style="ringStyle">
+                  <div class="score-ring-inner">
+                    <div class="score-num">{{ result.score }}</div>
+                    <div class="score-label">/ 100</div>
+                  </div>
+                </div>
+                <div class="score-side">
+                  <span class="pill" :class="'verdict-' + result.verdict">{{ result.verdict_label }}</span>
+                  <div class="score-meta">扣分合计 {{ result.deduction }} 分</div>
+                  <div class="score-meta">工单状态：{{ result.order_status_label }}</div>
+                </div>
+              </div>
+
+              <div class="rows-compare">
+                <h3>预估扫描行数对比</h3>
+                <div class="bar-row">
+                  <span class="bar-label">优化前</span>
+                  <div class="bar-track"><div class="bar-fill bar-before" :style="{width: barWidth(result.rows_before)}"></div></div>
+                  <span class="bar-value mono">{{ fmt(result.rows_before) }}</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-label">优化后</span>
+                  <div class="bar-track"><div class="bar-fill bar-after" :style="{width: barWidth(result.rows_after)}"></div></div>
+                  <span class="bar-value mono">{{ fmt(result.rows_after) }}</span>
+                </div>
+              </div>
+
+              <div class="comments">
+                <h3>逐条评语</h3>
+                <div v-for="(c, i) in result.comments" :key="i" class="comment" :class="c.hit ? 'ok' : 'bad'">
+                  <div class="comment-head">
+                    <span class="comment-icon">{{ c.hit ? '✓' : '✕' }}</span>
+                    <span class="comment-name">{{ c.name }}</span>
+                    <span class="comment-deduct" v-if="!c.hit">-{{ c.deduction }}</span>
+                  </div>
+                  <p class="comment-msg">{{ c.message }}</p>
+                </div>
+              </div>
+
+              <div class="toolbar">
+                <button class="btn btn-ghost btn-sm" @click="go('#/order/' + detail.order.id)">返回工单</button>
+                <button class="btn btn-ghost btn-sm" @click="go('#/report')">查看学习报告</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- ---------------------- 学习报告 ---------------------- -->
+    <section v-if="page==='report'">
+      <header class="page-head">
+        <div>
+          <h1>学习报告</h1>
+          <p class="page-sub">{{ report && report.user ? report.user.display_name : '演示用户' }} 的闭环进度、评分维度命中率与顾问使用记录。</p>
+        </div>
+        <button class="btn btn-ghost" @click="loadReport" :disabled="loading">刷新</button>
+      </header>
+
+      <div v-if="!report" class="empty">加载中…</div>
+      <template v-else>
+        <div class="stat-grid">
+          <div class="stat-card">
+            <div class="stat-label">已闭环工单</div>
+            <div class="stat-value">{{ report.closed_orders }}<span class="stat-unit">/ {{ report.progress.total_orders }}</span></div>
+            <div class="stat-hint">评分 ≥85 视为闭环</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">平均得分</div>
+            <div class="stat-value">{{ report.avg_score }}</div>
+            <div class="stat-hint">最高 {{ report.best_score || 0 }} 分</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">提交次数</div>
+            <div class="stat-value">{{ report.total_submissions }}</div>
+            <div class="stat-hint">覆盖 {{ report.touched_orders }} 条工单</div>
+          </div>
+          <div class="stat-card stat-accent">
+            <div class="stat-label">顾问问答</div>
+            <div class="stat-value">{{ report.qa_count }}</div>
+            <div class="stat-hint">{{ report.advisor.mode_label || 'AI 诊断顾问' }}</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>闭环进度</h2>
+            <span class="muted small">已完成 {{ report.closed_orders }} / {{ report.progress.total_orders }} 条，还差 {{ report.progress.remain_orders }} 条</span>
+          </div>
+          <div class="progress-line">
+            <div class="progress-fill" :style="{width: report.progress.closed_rate + '%'}"></div>
+          </div>
+          <div class="metric-grid">
+            <div class="metric-item">
+              <div class="metric-label">闭环率</div>
+              <div class="metric-value">{{ report.progress.closed_rate }}%</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">工单池 · 待诊断</div>
+              <div class="metric-value">{{ report.progress.by_status.pending }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">工单池 · 处理中</div>
+              <div class="metric-value">{{ report.progress.by_status.processing }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">工单池 · 已闭环</div>
+              <div class="metric-value">{{ report.progress.by_status.closed }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">结论 · 可直接上线</div>
+              <div class="metric-value">{{ report.verdict_dist.pass }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">结论 · 需评审 / 打回</div>
+              <div class="metric-value">{{ report.verdict_dist.review }} / {{ report.verdict_dist.reject }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>AI 诊断顾问使用记录</h2>
+            <span class="muted small">当前回答模式：{{ report.advisor.mode_label }}</span>
+          </div>
+          <div class="metric-grid">
+            <div class="metric-item">
+              <div class="metric-label">提问总数</div>
+              <div class="metric-value">{{ report.advisor.total }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">带引用回答</div>
+              <div class="metric-value">{{ report.advisor.with_citations }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">关联工单提问</div>
+              <div class="metric-value">{{ report.advisor.linked_orders }}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">平均耗时</div>
+              <div class="metric-value">{{ report.advisor.avg_latency_ms }}<span class="stat-unit">ms</span></div>
+            </div>
+          </div>
+          <div v-if="report.advisor.mode_dist.length" class="mode-row">
+            <span class="mode-tag" v-for="m in report.advisor.mode_dist" :key="m.mode">{{ m.label }} · {{ m.count }} 次</span>
+          </div>
+          <div v-if="!report.advisor.recent.length" class="empty small">还没有问答记录，去「AI 诊断顾问」问一句试试。</div>
+          <table v-else class="data-table">
+            <thead>
+              <tr>
+                <th>问题</th>
+                <th style="width:120px">关联工单</th>
+                <th style="width:140px">回答模式</th>
+                <th class="num" style="width:80px">引用</th>
+                <th class="num" style="width:90px">耗时 ms</th>
+                <th style="width:160px">提问时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="q in report.advisor.recent" :key="q.qa_id">
+                <td>{{ q.question }}</td>
+                <td class="mono">{{ q.order_no || '—' }}</td>
+                <td class="muted">{{ q.mode_label }}</td>
+                <td class="num">{{ q.citation_count }}</td>
+                <td class="num mono">{{ q.latency_ms }}</td>
+                <td class="mono muted">{{ q.created_at }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>评分维度命中率</h2></div>
+          <div v-if="!report.rule_hit_rate.length" class="empty small">暂无提交记录，去工坊提交一次方案吧。</div>
+          <table v-else class="data-table">
+            <thead>
+              <tr><th>评分维度</th><th class="num" style="width:100px">通过</th><th class="num" style="width:100px">总计</th><th style="width:220px">命中率</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in report.rule_hit_rate" :key="r.rule">
+                <td class="strong">{{ r.name }}</td>
+                <td class="num">{{ r.hit }}</td>
+                <td class="num">{{ r.total }}</td>
+                <td>
+                  <div class="rate-track"><div class="rate-fill" :style="{width: r.rate + '%'}"></div></div>
+                  <span class="rate-num">{{ r.rate }}%</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>历史提交时间线</h2></div>
+          <div v-if="!report.timeline.length" class="empty small">暂无提交记录</div>
+          <table v-else class="data-table">
+            <thead>
+              <tr>
+                <th style="width:130px">工单号</th>
+                <th>标题</th>
+                <th class="num" style="width:80px">得分</th>
+                <th style="width:110px">结论</th>
+                <th class="num" style="width:150px">扫描行数（前 → 后）</th>
+                <th style="width:160px">提交时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="t in report.timeline" :key="t.submission_id">
+                <td class="mono">{{ t.order_no }}</td>
+                <td>{{ t.order_title }}</td>
+                <td class="num strong">{{ t.score }}</td>
+                <td><span class="pill" :class="'verdict-' + t.verdict">{{ t.verdict_label }}</span></td>
+                <td class="num mono">{{ fmt(t.rows_before) }} → {{ fmt(t.rows_after) }}</td>
+                <td class="mono muted">{{ t.created_at }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </section>
+
+    <!-- ---------------------- AI 诊断顾问（阶段3） ---------------------- -->
+    <section v-if="page==='advisor'">
+      <header class="page-head">
+        <div>
+          <h1>AI 诊断顾问</h1>
+          <p class="page-sub">基于 {{ advKnowledge ? advKnowledge.doc_count : 0 }} 份知识文档的检索增强问答：先检索 Top-{{ advKnowledge ? advKnowledge.top_k : 3 }} 片段，再只依据片段作答并标注 [编号]。</p>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-ghost" @click="loadAdvisor" :disabled="advLoading">刷新</button>
+          <button class="btn btn-ghost" @click="rebuildIndex" :disabled="advRebuilding">{{ advRebuilding ? '重建中…' : '重建索引' }}</button>
+        </div>
+      </header>
+
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-label">知识文档</div>
+          <div class="stat-value">{{ advKnowledge ? advKnowledge.doc_count : 0 }}</div>
+          <div class="stat-hint">data/knowledge 下的 Markdown</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">知识片段</div>
+          <div class="stat-value">{{ advKnowledge ? advKnowledge.chunk_count : 0 }}</div>
+          <div class="stat-hint">切分粒度 {{ advKnowledge ? advKnowledge.chunk_size : 400 }} 字 · 重叠 {{ advKnowledge ? advKnowledge.chunk_overlap : 50 }} 字</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">检索 Top-K</div>
+          <div class="stat-value">{{ advKnowledge ? advKnowledge.top_k : 3 }}</div>
+          <div class="stat-hint">BM25 相关度排序</div>
+        </div>
+        <div class="stat-card stat-accent">
+          <div class="stat-label">回答模式</div>
+          <div class="stat-value stat-value-sm">{{ advKnowledge ? advKnowledge.mode_label : '—' }}</div>
+          <div class="stat-hint">{{ advKnowledge && advKnowledge.model ? advKnowledge.model : '未配置 LLM_API_KEY 时自动降级' }}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>提问</h2></div>
+        <div class="form-row">
+          <label>关联工单（可选，关联后回答会结合执行计划）</label>
+          <select v-model="advOrderId" @change="loadAdvSuggestions">
+            <option :value="null">不关联工单</option>
+            <option v-for="o in advOrders" :key="o.id" :value="o.id">{{ o.order_no }} · {{ o.title }}</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>问题</label>
+          <textarea v-model="advQuestion" rows="3" class="sql-input" spellcheck="false" placeholder="如：这条 SQL 为什么没走索引？"></textarea>
+        </div>
+        <div v-if="advSuggestions.length" class="adv-chips">
+          <button v-for="(q, i) in advSuggestions" :key="i" class="chip" @click="setAdvQuestion(q)">{{ q }}</button>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-primary" @click="askAdvisor" :disabled="advLoading || !advQuestion.trim()">{{ advLoading ? '检索中…' : '提问顾问' }}</button>
+          <span v-if="advResult" class="muted small">耗时 {{ advResult.latency_ms }} ms · {{ advResult.mode_label }}</span>
+        </div>
+      </div>
+
+      <div v-if="advResult" class="card">
+        <div class="card-head"><h2>顾问回答</h2><span class="counter">{{ advResult.citations.length }} 条引用</span></div>
+        <div class="adv-answer">{{ advResult.answer }}</div>
+
+        <h3 class="adv-sub">引用片段</h3>
+        <div v-for="c in advResult.citations" :key="c.no" class="cite-item">
+          <div class="cite-head">
+            <span class="cite-no">[{{ c.no }}]</span>
+            <span class="strong">{{ c.doc_title }}</span>
+            <span class="muted">· {{ c.section_title || '正文' }}</span>
+            <span class="cite-score">相关度 {{ c.score }} · {{ c.char_len }} 字</span>
+          </div>
+          <p class="cite-text">{{ c.content }}</p>
+        </div>
+      </div>
+
+      <div v-if="advResult && advResult.fill && advResult.fill.intervention_codes.length" class="card">
+        <div class="card-head"><h2>可回填的优化建议</h2></div>
+        <div class="adv-fill">
+          <div class="fill-row">
+            <span class="fill-label">候选手段</span>
+            <span>{{ advResult.fill.intervention_codes.join('、') }}</span>
+          </div>
+          <div class="fill-row" v-if="advResult.fill.index_columns.length">
+            <span class="fill-label">建议索引</span>
+            <span class="mono">{{ advResult.fill.index_table }}({{ advResult.fill.index_columns.join(', ') }}) · {{ advResult.fill.index_type }}</span>
+          </div>
+          <div class="fill-row" v-if="advResult.fill.new_sql">
+            <span class="fill-label">改写 SQL</span>
+            <span class="mono">{{ advResult.fill.new_sql }}</span>
+          </div>
+          <div class="fill-row" v-if="advResult.fill.notes.length">
+            <span class="fill-label">理由</span>
+            <span><span v-for="(n, i) in advResult.fill.notes" :key="i" class="fill-note">{{ n }}</span></span>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-primary btn-sm" @click="fillWorkshop" :disabled="!advResult.order">回填到决策工坊</button>
+          <span class="muted small">按上述参数预填工坊表单，提交前可自行调整。</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>最近问答记录</h2></div>
+        <div v-if="!advHistory.length" class="empty small">还没有提问记录</div>
+        <table v-else class="data-table">
+          <thead>
+            <tr><th style="width:160px">时间</th><th>问题</th><th style="width:120px">模式</th><th class="num" style="width:90px">耗时 ms</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="h in advHistory" :key="h.id">
+              <td class="mono muted">{{ h.created_at }}</td>
+              <td>{{ h.question }}</td>
+              <td>{{ h.mode_label }}</td>
+              <td class="num">{{ h.latency_ms }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/vue@3.4.21/dist/vue.global.prod.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/common.min.js"></script>
+<script src="/js/app.js"></script>
+<script>
+  setTimeout(function () {
+    if (!window.Vue) {
+      var app = document.getElementById('app');
+      if (app) { app.style.display = 'none'; }
+      document.getElementById('cdn-fallback').style.display = 'block';
+    }
+  }, 4000);
+</script>
+</body>
+</html>
